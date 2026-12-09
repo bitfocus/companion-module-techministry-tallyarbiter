@@ -44,10 +44,7 @@ class tallyarbiterInstance extends InstanceBase {
 	}
 
 	async destroy() {
-		if (this.socket) {
-			this.socket.close()
-			this.socket = null
-		}
+		this.closeConnection()
 	}
 
 	async init(config) {
