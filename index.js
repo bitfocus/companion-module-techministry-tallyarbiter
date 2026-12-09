@@ -44,6 +44,8 @@ class tallyarbiterInstance extends InstanceBase {
 	}
 
 	async destroy() {
+		this.clearLoginTimer()
+
 		if (this.socket) {
 			this.socket.close()
 			this.socket = null

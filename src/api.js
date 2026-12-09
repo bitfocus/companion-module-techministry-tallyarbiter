@@ -38,6 +38,7 @@ module.exports = {
 			})
 
 			self.socket.on('disconnect', function () {
+				self.clearLoginTimer()
 				self.updateStatus(InstanceStatus.ConnectionFailure)
 				self.log('error', 'Disconnected from Tally Arbiter.')
 				self.checkVariables()
@@ -233,29 +234,91 @@ module.exports = {
 		}
 	},
 
-	// Performs the login -> access_token -> companion handshake required by Tally Arbiter 3.3+.
-	// Older servers ignore the extra events and simply respond to 'companion' as before.
+	clearLoginTimer() {
+		let self = this
+
+		if (self.loginTimer !== undefined) {
+			clearTimeout(self.loginTimer)
+			self.loginTimer = undefined
+		}
+	},
+
+	// Performs the login -> access_token -> companion handshake required by Tally Arbiter 3.3+,
+	// while still working with every older server.
+	//
+	// Whatever happens below, we finish by emitting 'companion', which is the only thing a
+	// pre-3.3 server ever needed:
+	//   - no credentials configured: emit it straight away, exactly as this module always did.
+	//   - 3.3 and newer: answers 'login_response' with an access token, and refuses to send data
+	//     until it has had one back.
+	//   - 3.0 to 3.2: answers 'login_response' too, but serves the data with or without a token.
+	//   - 2.x: takes a different 'login' signature and answers 'login_result' with a boolean.
+	//     There is no token to send, so just ask for the data.
+	//   - anything else that ignores 'login': the timer below gives up waiting and asks anyway.
 	authenticateAndInit() {
 		let self = this
 
-		if (self.config.username && self.config.password) {
-			self.socket.emit('login', self.config.username, self.config.password)
+		self.clearLoginTimer()
 
-			self.socket.once('login_response', function (response) {
-				if (response && response.loginOk) {
-					self.socket.emit('access_token', response.accessToken)
-					self.socket.emit('companion')
-				} else {
-					self.updateStatus(InstanceStatus.ConnectionFailure)
-					self.log(
-						'error',
-						'Tally Arbiter login failed: ' + (response && response.message ? response.message : 'Unknown error'),
-					)
-				}
-			})
-		} else {
+		if (!self.config.username || !self.config.password) {
+			// A 3.3+ server answers this with 'Access token required', which the 'error' handler
+			// explains in terms of the config fields.
+			self.socket.emit('companion')
+			return
+		}
+
+		let handshakeDone = false
+
+		const requestCompanionData = () => {
+			if (handshakeDone) {
+				return
+			}
+			handshakeDone = true
+			self.clearLoginTimer()
+			self.socket.off('login_response', onLoginResponse)
+			self.socket.off('login_result', onLegacyLoginResult)
 			self.socket.emit('companion')
 		}
+
+		const onLoginResponse = (response) => {
+			if (response && response.loginOk) {
+				self.socket.emit('access_token', response.accessToken)
+			} else {
+				// Not fatal on its own: a server older than 3.3 serves the data without a token,
+				// and a 3.3+ server follows up with the error we already explain.
+				self.log(
+					'error',
+					'Tally Arbiter login failed: ' + (response && response.message ? response.message : 'Unknown error'),
+				)
+			}
+			requestCompanionData()
+		}
+
+		const onLegacyLoginResult = () => {
+			if (self.config.verbose) {
+				self.log(
+					'info',
+					'Tally Arbiter answered with the 2.x login, which has no access token. Continuing without one.',
+				)
+			}
+			requestCompanionData()
+		}
+
+		self.socket.on('login_response', onLoginResponse)
+		self.socket.on('login_result', onLegacyLoginResult)
+
+		self.loginTimer = setTimeout(() => {
+			if (handshakeDone) {
+				return
+			}
+			self.log(
+				'warn',
+				'Tally Arbiter did not answer the login within 5 seconds. Requesting data without one, which works on servers older than 3.3.',
+			)
+			requestCompanionData()
+		}, 5000)
+
+		self.socket.emit('login', self.config.username, self.config.password)
 	},
 
 	sendCommand(cmd, arg1 = null, arg2 = null, arg3 = null) {
