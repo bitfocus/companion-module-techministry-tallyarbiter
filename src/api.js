@@ -6,6 +6,11 @@ module.exports = {
 	initConnection() {
 		let self = this
 
+		// configUpdated() calls this again on every settings change. Without this the old
+		// socket stays open and keeps reconnecting in the background, so each save leaves
+		// another connection behind, all of them feeding this instance.
+		self.closeConnection()
+
 		self.sources = []
 		self.sources_array = [{ id: '0', label: '(Select a Source)' }]
 
@@ -231,6 +236,18 @@ module.exports = {
 					)
 				}
 			})
+		}
+	},
+
+	closeConnection() {
+		let self = this
+
+		self.clearLoginTimer()
+
+		if (self.socket) {
+			self.socket.removeAllListeners()
+			self.socket.close()
+			self.socket = null
 		}
 	},
 
